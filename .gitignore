@@ -1,0 +1,9 @@
+target/
+/share
+/ripgrep
+/payload/*.exe
+/payload/*.dll
+*.log
+*.pdb
+.claude/
+CLAUDE.md
