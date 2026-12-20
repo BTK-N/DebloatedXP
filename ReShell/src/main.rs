@@ -31,6 +31,15 @@ fn main() {
                 }
             }
             unsafe { windows_sys::Win32::System::Console::FreeConsole() }; // console exe, but the hook needs no window
+            // Match WH_MOUSE_LL physical coordinates across all monitors/DPI scales so desktop hit-testing covers 100% of the screen.
+            unsafe {
+                unsafe extern "system" {
+                    fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+                }
+                if SetProcessDpiAwarenessContext(-4isize) == 0 {
+                    windows_sys::Win32::UI::WindowsAndMessaging::SetProcessDPIAware();
+                }
+            }
             std::thread::spawn(watchdog::run); // brings the taskbar back if topbar dies
             hotkeys::run() // no args: started by the launcher/Run key
         }
