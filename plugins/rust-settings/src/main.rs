@@ -1673,6 +1673,7 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
 static MAIN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const WM_NOTE: u32 = 0x8000 + 3; // WM_APP + 3: lParam is a Box<String> for the bottom bar
 const WM_REFRESH: u32 = 0x8000 + 4; // WM_APP + 4: a thread finished, read the page again
+const WM_GOTO_PAGE: u32 = 0x8000 + 10; // WM_APP + 10: switch page from another launch (wParam = page index)
 
 /// Asks the window (from any thread) to read the page again.
 fn ping() {
@@ -2195,6 +2196,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 refresh_page(hwnd);
                 0
             }
+            WM_GOTO_PAGE => {
+                let target = APP.with_borrow(|a| wp.min(a.pages.len().saturating_sub(1)));
+                goto(hwnd, target);
+                ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+                0
+            }
             WM_TIMER if wp == 3 => {
                 KillTimer(hwnd, 3);
                 if let Some((ssid, ..)) = APP.with_borrow_mut(|a| a.connecting.take()) {
@@ -2501,11 +2508,21 @@ fn main() {
         windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let start = std::env::args().nth(1).map_or(0, |a| page_for(&a));
+        let arg1 = std::env::args().nth(1);
+        let start = arg1.as_deref().map_or(0, page_for);
+        let (inst, class) = (GetModuleHandleW(null()), wide("WinRustSettings"));
+        let existing = FindWindowW(class.as_ptr(), null());
+        if !existing.is_null() {
+            if arg1.is_some() {
+                PostMessageW(existing, WM_GOTO_PAGE, start, 0);
+            }
+            ShowWindow(existing, if IsIconic(existing) != 0 { SW_RESTORE } else { SW_SHOW });
+            winrust_common::fg::force(existing);
+            return;
+        }
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
         refresh_fonts();
-        let (inst, class) = (GetModuleHandleW(null()), wide("WinRustSettings"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры DebloatedXP", "DebloatedXP Settings", ja: "DebloatedXP 設定", pt: "Configurações do DebloatedXP", zh: "DebloatedXP 设置")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 940 * dpi / 96, 620 * dpi / 96, null_mut(), null_mut(), inst, null());
@@ -2513,6 +2530,7 @@ fn main() {
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         wifi::watch(hwnd);
         goto(hwnd, start); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
+        winrust_common::fg::force(hwnd);
         SetTimer(hwnd, 2, 4000, None);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
@@ -2552,6 +2570,11 @@ mod tests {
     fn every_page_has_its_keys() {
         assert_eq!(pages().len(), PAGE_KEYS.len());
         assert_eq!(page_for("ms-settings:network-status"), 3);
+        assert_eq!(page_for("personalization"), 7);
+        assert_eq!(page_for("ms-settings:personalization"), 7);
+        assert_eq!(page_for("ms-settings:personalization-background"), 7);
+        assert_eq!(page_for("ms-settings:themes"), 7);
+        assert_eq!(page_for("ms-settings:colors"), 7);
     }
 
     #[test]

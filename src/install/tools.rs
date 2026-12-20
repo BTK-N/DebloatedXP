@@ -72,6 +72,7 @@ pub(crate) fn ensure_ms_svc_pick() {
 }
 
 pub(crate) fn startup_install() -> Result<(), String> {
+    winrust_common::startup_ms::heal_own_run_approvals();
     ensure_startup_pick();
     let list = STARTUP_PICK.lock().unwrap().clone().unwrap_or_default();
     let targets: Vec<&winrust_common::startup_ms::StartupEntry> = list.iter().filter(|(_, on)| *on).map(|(e, _)| e).collect();

@@ -190,8 +190,10 @@ fn decode_utf(b: &[u8]) -> String {
 pub fn is_own_task(name_or_cmd: &str) -> bool {
     let lc = name_or_cmd.to_lowercase();
     [
-        "topbar", "reshell", "rs-launcher", "rtaskmgr", "debloatedxp", "dxp-",
-        "lite wallpaper", "litewallpaper", "rustyfiles",
+        "topbar", "reshell", "rs-shell", "rs-launcher", "rs-search", "rtaskmgr", "debloatedxp",
+        "dxp-", "dxpfiles", "dxp_files", "dxp ", "rust-settings", "winrust", "directlook",
+        "lite wallpaper", "litewallpaper", "quietwall", "rustyfiles", "wiztree", "rs-du",
+        "photoview", "debloater", "debloat", "purge",
     ]
     .iter()
     .any(|k| lc.contains(k))
@@ -286,6 +288,9 @@ fn list_third_party_services() -> Vec<StartupEntry> {
         let start = reg::get_dword(&k, "Start");
         let ty = reg::get_dword(&k, "Type").unwrap_or(0);
         let image = reg::get_text(&k, "ImagePath").unwrap_or_default();
+        if is_own_task(&name) || is_own_task(&image) {
+            continue;
+        }
         let mine = ours.iter().any(|o| o.eq_ignore_ascii_case(&name));
         if ty & 0x30 == 0 || !third_party_image(&image) || !(start == Some(2) || mine && start == Some(3)) {
             continue;
@@ -306,6 +311,9 @@ pub fn list_all_startup() -> Vec<StartupEntry> {
                 let k = hive_key(src.hklm, rk);
                 for (name, ty, bytes) in reg::values(&k) {
                     if let Some(command) = reg::text(ty, &bytes) {
+                        if is_own_task(&name) || is_own_task(&command) {
+                            continue;
+                        }
                         let enabled = approved_enabled(src.hklm, src.approved_sub, &name);
                         out.push(StartupEntry { name: name.clone(), display: name, command, source: src_id, enabled, extra_key: String::new() });
                     }
@@ -315,16 +323,32 @@ pub fn list_all_startup() -> Vec<StartupEntry> {
                 let Some(d) = startup_dir(src.hklm) else { continue };
                 for e in fs::read_dir(d).into_iter().flatten().flatten() {
                     let name = e.file_name().to_string_lossy().into_owned();
-                    if name.eq_ignore_ascii_case("desktop.ini") {
+                    let cmd = e.path().display().to_string();
+                    if name.eq_ignore_ascii_case("desktop.ini") || is_own_task(&name) || is_own_task(&cmd) {
                         continue;
                     }
                     let enabled = approved_enabled(src.hklm, src.approved_sub, &name);
-                    out.push(StartupEntry { name: name.clone(), display: name, command: e.path().display().to_string(), source: src_id, enabled, extra_key: String::new() });
+                    out.push(StartupEntry { name: name.clone(), display: name, command: cmd, source: src_id, enabled, extra_key: String::new() });
                 }
             }
         }
     }
     out
+}
+
+/// Removes any accidental Windows StartupApproved disable marker for DebloatedXP's own entries.
+pub fn heal_own_run_approvals() {
+    for &(_, ref src) in REG_SOURCES {
+        if src.hklm {
+            continue;
+        }
+        let app_key = hive_key(false, &format!(r"{APPROVED}\{}", src.approved_sub));
+        for (name, _, _) in reg::values(&app_key) {
+            if is_own_task(&name) {
+                reg::delete_value(&app_key, &name);
+            }
+        }
+    }
 }
 
 /// Enables or disables any `StartupEntry`.
@@ -573,8 +597,12 @@ mod tests {
     fn startup_list_and_uwp_toggle_state_logic() {
         let list = list_all_startup();
         assert!(list.iter().all(|s| !s.name.is_empty()));
+        assert!(list.iter().all(|s| !is_own_task(&s.name) && !is_own_task(&s.command)), "DebloatedXP entries must never appear as disableable startup bloat");
         assert!(is_own_task(r"\topbar"));
         assert!(is_own_task(r"\DebloatedXP Wallpaper"));
+        assert!(is_own_task(r"\rs-search-C"));
+        assert!(is_own_task("WinRustNightLight"));
+        assert!(is_own_task(r#""C:\Program Files\DXPFiles\dxp-files.exe""#));
         assert!(!is_own_task(r"\OneDrive Standalone Update Task"));
         assert_eq!(approved_value(false, 1)[0], 3);
         assert_eq!(approved_value(true, 1)[0], 2);

@@ -44,6 +44,7 @@ pub(crate) fn lw_install() -> Result<(), String> {
             let cmd = format!("\"{}\" --autostart", rt_exe.display());
             soft("dxp-wallpaper autostart", run("reg", &["add", RUN_KEY, "/v", LW_TASK, "/t", "REG_SZ", "/d", &cmd, "/f"]));
         }
+        winrust_common::startup_ms::heal_own_run_approvals();
         let _ = winrust_common::launch::program_args(&rt_exe.to_string_lossy(), "--autostart");
         soft(
             t!("ярлык «DebloatedXP Wallpaper» в меню Пуск не создан", "Start menu shortcut 'DebloatedXP Wallpaper' was not created", ja: "スタート メニューのショートカット 'DebloatedXP Wallpaper' を作成できませんでした", pt: "O atalho 'DebloatedXP Wallpaper' do menu Iniciar não foi criado", zh: "开始菜单快捷方式「DebloatedXP Wallpaper」未创建"),

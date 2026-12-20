@@ -2,7 +2,7 @@
 //! the user would have no taskbar at all. reshell is already running from the Run key, so it watches: first
 //! `topbar.exe --restore` (the taskbar is back at once), then it starts the bar again. A bar that keeps dying is given up
 //! after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar then stays.
-use std::{os::windows::process::CommandExt, process::Command, thread, time::Duration};
+use std::{os::windows::process::CommandExt, process::{Command, Stdio}, thread, time::Duration};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
 
 const MAX_RESTARTS: u32 = 3;
@@ -58,8 +58,11 @@ pub fn run() {
         if g.step(!bar.is_null(), broke) == Act::Recover {
             if let Ok(exe) = std::env::current_exe() {
                 let topbar = exe.with_file_name("topbar.exe");
-                let _ = Command::new(&topbar).arg("--restore").creation_flags(0x0800_0000).status();
-                let _ = Command::new(&topbar).creation_flags(0x0800_0000).spawn(); // detached: the bar outlives this call
+                let _ = Command::new(&topbar).arg("--restore").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status();
+                let scheduled = Command::new("schtasks").args(["/run", "/tn", "topbar"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success());
+                if !scheduled {
+                    let _ = Command::new(&topbar).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).spawn(); // detached: the bar outlives this call
+                }
             }
         }
     }

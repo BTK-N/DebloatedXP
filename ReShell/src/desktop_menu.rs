@@ -188,8 +188,10 @@ fn wiztree() -> Option<PathBuf> {
 }
 
 fn open_cmd(dir: &Path) {
+    use std::os::windows::process::CommandExt;
     let comspec = env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-    let _ = Command::new(comspec).args(["/K", "cd", "/d", &dir.to_string_lossy()]).spawn();
+    // CREATE_NEW_CONSOLE (0x10): reshell calls FreeConsole(), so cmd needs its own console window.
+    let _ = Command::new(comspec).args(["/K", "cd", "/d", &dir.to_string_lossy()]).creation_flags(0x0000_0010).spawn();
 }
 
 fn open_admin(dir: &Path, ps: bool) {
@@ -328,12 +330,23 @@ unsafe fn show_menu(owner: HWND) {
         }
         18 => {
             if let Some(exe) = wt() {
-                let _ = Command::new(exe).args(["-d", "."]).current_dir(&dir).spawn();
+                let _ = Command::new(exe)
+                    .args(["-d", "."])
+                    .current_dir(&dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
             }
         }
         19 => {
             if let Some(exe) = code() {
-                let _ = Command::new(exe).arg(&dir).spawn();
+                let _ = Command::new(exe)
+                    .arg(&dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
             }
         }
         8 if !dv.is_null() => { PostMessageW(dv, WM_COMMAND, 0x7602, 0); }
@@ -351,7 +364,12 @@ unsafe fn show_menu(owner: HWND) {
         6 => {
             if let Some(exe) = wiztree() {
                 let drive: String = dir.to_string_lossy().chars().take(2).collect();
-                let _ = Command::new(exe).arg(drive).spawn();
+                let _ = Command::new(exe)
+                    .arg(drive)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
             }
         }
         5 => { std::thread::spawn(move || properties(&dir)); }

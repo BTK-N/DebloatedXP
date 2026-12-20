@@ -47,6 +47,7 @@ pub(crate) fn install() -> Result<(), String> {
         } else {
             run(dst.to_str().unwrap(), &["--autostart"])?; // fallback: Run key
         }
+        winrust_common::startup_ms::heal_own_run_approvals();
         // with the desktop user's normal token (launch::program): started from here it would inherit admin rights, and
         // every file opened from search would run elevated too.
         let _ = winrust_common::launch::program(&dst.to_string_lossy());

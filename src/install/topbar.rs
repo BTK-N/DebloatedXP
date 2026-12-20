@@ -75,6 +75,7 @@ pub(crate) fn bar_install() -> Result<(), String> {
             let _ = winrust_common::launch::program(&dst.to_string_lossy()); // normal user token, like rs-launcher
         }
         soft(t!("профиль PowerShell не записан", "PowerShell profile was not written", ja: "PowerShell プロファイルを書き込めませんでした", pt: "o perfil do PowerShell não foi gravado", zh: "PowerShell 配置文件未写入"), profile_install()); // a shell nicety, must not fail the bar install
+        winrust_common::startup_ms::heal_own_run_approvals();
         let theme_dir = program_data().join("WinRust");
         let _ = fs::create_dir_all(&theme_dir);
         let _ = run("icacls", &[&theme_dir.to_string_lossy(), "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/Q"]);

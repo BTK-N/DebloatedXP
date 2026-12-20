@@ -1960,6 +1960,31 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     unsafe {
+        // Single instance: wait briefly during install/update restarts before giving up silently.
+        {
+            use windows_sys::Win32::{
+                Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
+                System::Threading::CreateMutexW,
+            };
+            let mname = wide("Local\\rs-launcher-instance");
+            let wcls = wide("rs_launcher");
+            for i in 0..15 {
+                let mut h = CreateMutexW(null(), 0, mname.as_ptr());
+                let exists = GetLastError() == ERROR_ALREADY_EXISTS || !FindWindowW(wcls.as_ptr(), null()).is_null();
+                if !exists {
+                    break; // handle intentionally leaked until process exit
+                }
+                if !h.is_null() {
+                    CloseHandle(h);
+                    h = null_mut();
+                }
+                let _ = h;
+                if i == 14 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         SetProcessDPIAware();
         let dc = GetDC(null_mut());
         let scale = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;

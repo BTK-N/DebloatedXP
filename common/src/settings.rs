@@ -254,7 +254,13 @@ fn own_page(uri: &str) -> Option<&'static str> {
     match uri.trim().to_ascii_lowercase().as_str() {
         "ms-settings:" | "ms-settings:display" | "ms-settings:nightlight" => Some("display"),
         "ms-settings:sound" => Some("sound"),
-        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some("personalization"),
+        "ms-settings:personalization"
+        | "ms-settings:personalization-background"
+        | "ms-settings:personalization-colors"
+        | "ms-settings:personalization-lockscreen"
+        | "ms-settings:personalization-themes"
+        | "ms-settings:colors"
+        | "ms-settings:themes" => Some("personalization"),
         "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some("power"),
         "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some("network"),
         "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some("bluetooth"),
@@ -275,7 +281,21 @@ fn own_exe() -> Option<std::path::PathBuf> {
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
     if let (Some(page), Some(exe)) = (own_page(uri), own_exe()) {
-        if Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX) };
+        let ok = if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 } {
+            crate::launch::program_args(&exe.to_string_lossy(), page)
+        } else {
+            Command::new(&exe)
+                .arg(page)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .is_ok()
+                || crate::launch::program_args(&exe.to_string_lossy(), page)
+        };
+        if ok {
             return;
         }
     }
@@ -304,7 +324,9 @@ mod tests {
         assert_eq!(own_page("ms-settings:themes"), Some("personalization"));
         assert_eq!(own_page("ms-settings:powersleep"), Some("power"));
         assert_eq!(own_page("ms-settings:network-status"), Some("network"));
-        assert_eq!(own_page("ms-settings:personalization-background"), None);
+        assert_eq!(own_page("ms-settings:personalization-background"), Some("personalization"));
+        assert_eq!(own_page("ms-settings:personalization-lockscreen"), Some("personalization"));
+        assert_eq!(own_page("ms-settings:personalization-taskbar"), None);
         assert_eq!(own_page("ms-settings:network-wifi"), Some("network"));
         assert_eq!(own_page("ms-settings:bluetooth"), Some("bluetooth"));
         assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some("network"));
