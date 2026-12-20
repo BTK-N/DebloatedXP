@@ -211,7 +211,7 @@ pub unsafe fn open(main: HWND) {
     GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let wa = mi.rcWork;
     let (w, h) = (((SW as f32 * scale) as i32).min(wa.right - wa.left), ((SH as f32 * scale) as i32).min(wa.bottom - wa.top));
-    let title = wide(t!("Магазин модов WinRust", "WinRust mod store", ja: "WinRust MOD ストア", pt: "Loja de mods da WinRust", zh: "WinRust 模组商店"));
+    let title = wide(t!("Магазин модов DebloatedXP", "DebloatedXP mod store", ja: "DebloatedXP MOD ストア", pt: "Loja de mods do DebloatedXP", zh: "DebloatedXP 模组商店"));
     let hw = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
     if hw.is_null() {
         return;
@@ -521,7 +521,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     // title bar
     text(dc, fonts[F_GLYPH], acc, rect((SIDE - 14, 0, SIDE + 10, TITLE_H)), "\u{E719}", DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    text(dc, fonts[F_SMALL], dim, rect((SIDE + 16, 0, SW / 2, TITLE_H)), "WinRust", DT_SINGLELINE | DT_VCENTER);
+    text(dc, fonts[F_SMALL], dim, rect((SIDE + 16, 0, SW / 2, TITLE_H)), "DebloatedXP", DT_SINGLELINE | DT_VCENTER);
     if hover == Some(Hit::Close) {
         fill(dc, p(SW - 46), 0, p(SW), p(TITLE_H), (0xE8, 0x11, 0x23));
     } else if hover == Some(Hit::Min) {
@@ -532,7 +532,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
 
     // header
     text(dc, fonts[F_TITLE], txt, rect((SIDE, 50, SW - 340, 92)), t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店"), DT_SINGLELINE | DT_VCENTER);
-    text(dc, fonts[F_BODY], dim, rect((SIDE, 92, SW - 340, 116)), t!("Фишки от сообщества WinRust. ✓ — проверено и подписано модератором", "Features made by the WinRust community. ✓ means checked and signed by a moderator", ja: "WinRust コミュニティ製の機能。✓ はモデレーターが確認・署名済み", pt: "Recursos feitos pela comunidade da WinRust. ✓ = verificado e assinado por um moderador", zh: "WinRust 社区制作的功能。✓ 表示已由审核员审核并签名"), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    text(dc, fonts[F_BODY], dim, rect((SIDE, 92, SW - 340, 116)), t!("Фишки от сообщества DebloatedXP. ✓ — проверено и подписано модератором", "Features made by the DebloatedXP community. ✓ means checked and signed by a moderator", ja: "DebloatedXP コミュニティ製の機能。✓ はモデレーターが確認・署名済み", pt: "Recursos feitos pela comunidade do DebloatedXP. ✓ = verificado e assinado por um moderador", zh: "DebloatedXP 社区制作的功能。✓ 表示已由审核员审核并签名"), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 
     // search box: typing anywhere filters
     let sb = (SW - SIDE - 280, 62, SW - SIDE, 102);

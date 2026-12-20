@@ -1441,7 +1441,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             if open_store() {
                 close();
             } else {
-                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装"));
+                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в DebloatedXP", "The mod store comes with rust-search: install it from DebloatedXP", ja: "MOD ストアは rust-search と一緒に動作します: DebloatedXP でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pelo DebloatedXP", zh: "模组商店需要 rust-search：请在 DebloatedXP 中安装"));
             }
         }
         Act::CalPrev | Act::CalNext => {

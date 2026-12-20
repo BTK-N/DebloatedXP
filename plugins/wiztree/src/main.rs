@@ -377,8 +377,8 @@ fn main() {
             let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
             let mode = format!("{drive}:");
             if has("--elevated") {
-                let msg = t!("WinRust Disk нужны права администратора, чтобы читать диски, а Windows их не дала. Откройте его из меню «Пуск».", "WinRust Disk needs administrator rights to read the drives, and Windows did not give them. Open it from the Start menu.", ja: "WinRust Disk はドライブを読み取るために管理者権限が必要ですが、Windows から付与されませんでした。スタート メニューから開いてください。", pt: "O WinRust Disk precisa de direitos de administrador para ler as unidades, e o Windows não os concedeu. Abra-o pelo menu Iniciar.", zh: "WinRust Disk 需要管理员权限才能读取磁盘，但 Windows 没有授予。请从开始菜单打开它。");
-                MessageBoxW(null_mut(), wide(msg).as_ptr(), wide("WinRust Disk").as_ptr(), MB_ICONWARNING);
+                let msg = t!("DebloatedXP Disk нужны права администратора, чтобы читать диски, а Windows их не дала. Откройте его из меню «Пуск».", "DebloatedXP Disk needs administrator rights to read the drives, and Windows did not give them. Open it from the Start menu.", ja: "DebloatedXP Disk はドライブを読み取るために管理者権限が必要ですが、Windows から付与されませんでした。スタート メニューから開いてください。", pt: "O DebloatedXP Disk precisa de direitos de administrador para ler as unidades, e o Windows não os concedeu. Abra-o pelo menu Iniciar.", zh: "DebloatedXP Disk 需要管理员权限才能读取磁盘，但 Windows 没有授予。请从开始菜单打开它。");
+                winrust_common::popup::alert(null_mut(), "DebloatedXP Disk", msg, winrust_common::popup::Kind::Warning);
                 return;
             }
             if elevation() != 3 && !has("--via-shell") && explorer_is_shell() && let Some(note) = note_path() {
@@ -395,7 +395,7 @@ fn main() {
         let (inst, class) = (GetModuleHandleW(null()), wide("WinRustDisk"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide("WinRust Disk").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, null_mut(), null_mut(), inst, null());
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide("DebloatedXP Disk").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, null_mut(), null_mut(), inst, null());
         title_bar(hwnd);
         rescan(hwnd, drive);
         let mut m: MSG = std::mem::zeroed();

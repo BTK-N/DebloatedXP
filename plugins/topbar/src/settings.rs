@@ -1,17 +1,18 @@
 //! topbar: the bar's settings window (the gear, "Bar settings" in the bar's right-click menu): sections on the left, the
-//! rows of the chosen one on the right, drawn like rust-settings in the WinRust style. Every change applies at once.
+//! rows of the chosen one on the right, drawn in the DebloatedXP theme style. Every change applies at once.
 //! Keys: Up/Down move, Left/Right pick in a row of choices, Enter/Space switch, Tab goes between the two sides, Esc closes.
 use super::*;
 use std::rc::Rc;
 
 const CLASS: &str = "WinRustBarSettings"; // fg_covers() never takes it for a fullscreen app
-const SIDE_W: i32 = 220; // the section list, logical px
-const NAV_TOP: i32 = 12;
-const NAV_H: i32 = 40;
-const TOP: i32 = 76; // the first row under the section title
-const ROW: i32 = 44;
+const SIDE_W: i32 = 256; // wide enough so "Windows and notifications" never clips
+const BRAND_H: i32 = 62;
+const NAV_TOP: i32 = BRAND_H + 10;
+const NAV_H: i32 = 42;
+const TOP: i32 = 90; // the first row under the section header
+const ROW: i32 = 48;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Side(usize),
     Row(usize),
@@ -32,13 +33,14 @@ struct Row {
     hint: String,
     kind: Kind,
     swatch: Option<u32>,
-    confirm: bool, // a second click does it ("click again")
-    act: Rc<dyn Fn(usize)>, // the chip's index for a Choice, 0 otherwise
+    preview: Option<i18n::style::Pal>, // 3-tone miniature preview capsule for built-in themes
+    confirm: bool,                     // a second click does it ("click again")
+    act: Rc<dyn Fn(usize)>,            // the chip's index for a Choice, 0 otherwise
 }
 
 impl Row {
     fn new(label: impl Into<String>, kind: Kind, act: impl Fn(usize) + 'static) -> Row {
-        Row { label: label.into(), hint: String::new(), kind, swatch: None, confirm: false, act: Rc::new(act) }
+        Row { label: label.into(), hint: String::new(), kind, swatch: None, preview: None, confirm: false, act: Rc::new(act) }
     }
     fn hint(mut self, h: impl Into<String>) -> Row {
         self.hint = h.into();
@@ -46,6 +48,10 @@ impl Row {
     }
     fn swatch(mut self, c: u32) -> Row {
         self.swatch = Some(c);
+        self
+    }
+    fn preview(mut self, p: i18n::style::Pal) -> Row {
+        self.preview = Some(p);
         self
     }
     fn live(&self) -> bool {
@@ -98,7 +104,7 @@ fn sections() -> [(&'static str, &'static str, &'static str); 7] {
         ("\u{E740}", t!("Положение и размер", "Position and size", ja: "位置とサイズ", pt: "Posição e tamanho", zh: "位置与大小"), t!("У какого края экрана и насколько крупно", "Which edge of the screen, and how big", ja: "画面のどの端に置くか、どのくらいの大きさか", pt: "Em qual borda da tela e de que tamanho", zh: "位于屏幕哪一边，以及大小")),
         ("\u{E8A9}", t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮"), t!("Где они стоят и какие видны", "Where they sit and which are shown", ja: "ボタンの位置と表示するもの", pt: "Onde ficam e quais aparecem", zh: "按钮的位置以及显示哪些")),
         ("\u{E7F4}", t!("Окна и уведомления", "Windows and notifications", ja: "ウィンドウと通知", pt: "Janelas e notificações", zh: "窗口与通知"), t!("Как ведут себя окна, мониторы и уведомления", "How windows, monitors and notifications behave", ja: "ウィンドウ、モニター、通知の動作", pt: "Como janelas, monitores e notificações se comportam", zh: "窗口、显示器和通知的行为")),
-        ("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言")),
+        ("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ DebloatedXP", "The language of every DebloatedXP program", ja: "すべての DebloatedXP プログラムの言語", pt: "O idioma de todos os programas do DebloatedXP", zh: "所有 DebloatedXP 程序的语言")),
         ("\u{E777}", t!("Сброс", "Reset", ja: "リセット", pt: "Restaurar", zh: "重置"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留")),
     ]
 }
@@ -141,6 +147,7 @@ pub(crate) unsafe fn relook(moved: bool) {
     let bar = BAR.load(Relaxed) as HWND;
     place(bar);
     if moved {
+        fs_update(bar);
         bar_anim(bar);
     }
     apply_opacity(bar);
@@ -156,6 +163,10 @@ fn pct(v: impl std::fmt::Display) -> String {
     format!("{v} %")
 }
 
+fn hex_of(c: u32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255)
+}
+
 /// The rows of section `s`, with what each one does.
 unsafe fn rows(s: usize) -> Vec<Row> {
     use i18n::style::{self as st, ALL, PALS, Side, Theme};
@@ -163,10 +174,14 @@ unsafe fn rows(s: usize) -> Vec<Row> {
         0 => {
             let mut v = vec![head(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题"))];
             for (k, &s) in ALL.iter().enumerate() {
-                v.push(radio(style_name(s), s == style(), move || {
-                    st::set_style(s);
-                    relook(false);
-                }).swatch(PALS[k].accent).hint(if s.beta() { "BETA" } else { "" }));
+                v.push(
+                    radio(style_name(s), s == style(), move || {
+                        st::set_style(s);
+                        relook(false);
+                    })
+                    .preview(PALS[k])
+                    .hint(if s.beta() { "BETA" } else { "" }),
+                );
             }
             v.push(head(t!("Цвета поверх темы", "Colors on top of the theme", ja: "テーマの上に適用する色", pt: "Cores sobre o tema", zh: "在主题之上的颜色")));
             let names = [
@@ -182,8 +197,13 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             let p = st::pal();
             let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim]; // what is shown now: the dialog starts there
             for (i, n) in names.into_iter().enumerate() {
-                let mine = if cur[i] != u32::MAX { t!("свой", "custom", ja: "カスタム", pt: "personalizada", zh: "自定义") } else { "" };
-                v.push(Row::new(n, Kind::Action, move |_| pick_color(i, now[i])).swatch(now[i]).hint(mine));
+                let hex = hex_of(now[i]);
+                let tag = if cur[i] != u32::MAX {
+                    format!("{} · {hex}", t!("свой", "custom", ja: "カスタム", pt: "personalizada", zh: "自定义"))
+                } else {
+                    hex
+                };
+                v.push(Row::new(n, Kind::Action, move |_| pick_color(i, now[i])).swatch(now[i]).hint(tag));
             }
             v.push(Row::new(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色"), Kind::Danger, |_| {
                 st::reset_custom();
@@ -204,12 +224,16 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             for (k, th) in list.iter().enumerate() {
                 let accent = if th.colors[4] != u32::MAX { th.colors[4] } else { PALS[ALL.iter().position(|&s| s == th.style).unwrap_or(0)].accent };
                 let same = (th.style, th.colors, th.opacity) == (now.style, now.colors, now.opacity);
-                v.push(radio(th.name.clone(), same, move || {
-                    if let Some(t) = st::themes().get(k) {
-                        t.apply();
-                        relook(false);
-                    }
-                }).swatch(accent).hint(style_name(th.style)));
+                v.push(
+                    radio(th.name.clone(), same, move || {
+                        if let Some(t) = st::themes().get(k) {
+                            t.apply();
+                            relook(false);
+                        }
+                    })
+                    .swatch(accent)
+                    .hint(style_name(th.style)),
+                );
             }
             if !list.is_empty() {
                 v.push(head("")); // the button on a card of its own
@@ -241,12 +265,17 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             let sizes: Vec<_> = (0..3u8).map(|n| (n, size_name(n).to_string())).collect();
             let icons: Vec<_> = [50u8, 60, 70, 80, 90, 100].into_iter().map(|v| (v, pct(v))).collect();
             let texts: Vec<_> = [85u32, 100, 110, 125].into_iter().map(|v| (v, pct(v))).collect();
+            let active_side = if style() == Style::Tiling && st::side() == Side::Bottom { Side::Top } else { st::side() };
+            let mut pos_row = choice(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置"), &sides, active_side, |s| {
+                st::set_side(s);
+                relook(true);
+            });
+            if style() == Style::Tiling && st::side() == Side::Bottom {
+                pos_row = pos_row.hint(t!("Тайлинг", "Tiling", ja: "タイル", pt: "Tiling", zh: "平铺"));
+            }
             vec![
                 head(t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置")),
-                choice(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置"), &sides, st::side(), |s| {
-                    st::set_side(s);
-                    relook(true);
-                }),
+                pos_row,
                 toggle(t!("Прятать панель, пока она не нужна", "Hide the bar until needed", ja: "必要なときだけバーを表示", pt: "Esconder a barra até ser necessária", zh: "不用时隐藏任务栏"), st::autohide(), || {
                     st::set_autohide(!st::autohide()); // the reserved strip comes or goes with it
                     relook(true);
@@ -275,8 +304,8 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 f();
                 relook(true);
             };
-            let align = [(false, t!("По центру, как в Windows 11", "Centered, like Windows 11", ja: "中央 (Windows 11 風)", pt: "No centro, como no Windows 11", zh: "居中，如同 Windows 11").to_string()), (true, t!("Слева, как в Windows 10", "On the left, like Windows 10", ja: "左 (Windows 10 風)", pt: "À esquerda, como no Windows 10", zh: "靠左，如同 Windows 10").to_string())];
-            let start = [(false, t!("Вместе с кнопками программ", "With the app buttons", ja: "アプリのボタンと一緒", pt: "Junto com os botões dos aplicativos", zh: "与应用按钮在一起").to_string()), (true, t!("Отдельно, в самом углу", "On its own, in the corner", ja: "単独で隅に配置", pt: "Sozinho, no canto", zh: "单独放在角落").to_string())];
+            let align = [(false, t!("По центру (W11)", "Centered (W11)", ja: "中央 (W11)", pt: "Centralizado (W11)", zh: "居中 (W11)").to_string()), (true, t!("Слева (W10)", "Left (W10)", ja: "左 (W10)", pt: "Esquerda (W10)", zh: "靠左 (W10)").to_string())];
+            let start = [(false, t!("С кнопками", "With apps", ja: "アプリと一緒", pt: "Com apps", zh: "与应用一起").to_string()), (true, t!("В углу", "In corner", ja: "隅に配置", pt: "No canto", zh: "在角落").to_string())];
             vec![
                 head(t!("Где стоят", "Where they sit", ja: "配置", pt: "Onde ficam", zh: "位置")),
                 choice(t!("Кнопки программ", "App buttons", ja: "アプリのボタン", pt: "Botões dos aplicativos", zh: "应用按钮"), &align, st::align_left(), |on| {
@@ -295,8 +324,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮"), crate::power_shown(), tb(|| crate::set_power_shown(!crate::power_shown()))),
                 toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅"), crate::opt(Opt::NoStore) == 0, tb(|| flip(Opt::NoStore))),
                 toggle(t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘"), crate::opt(Opt::Keyboard) != 0, tb(|| flip(Opt::Keyboard))),
-                // this window stays one right click on the bar away
-                toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("эти настройки есть и по ПКМ на панели", "also on right-click on the bar", ja: "バーの右クリックでも開けます", pt: "também no botão direito da barra", zh: "右键任务栏也可打开")),
+                toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("есть и по ПКМ на панели", "also on bar right-click", ja: "バーの右クリックでも可", pt: "também no clique direito", zh: "右键任务栏也可打开")),
                 head(t!("Виджеты", "Widgets", ja: "ウィジェット", pt: "Widgets", zh: "小组件")),
                 toggle(t!("Загрузка процессора", "Processor load", ja: "CPU 使用率", pt: "Uso do processador", zh: "处理器占用"), crate::opt(Opt::CpuWidget) != 0, tb(|| {
                     flip(Opt::CpuWidget);
@@ -332,7 +360,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
         ],
         5 => {
             use i18n::Lang::*;
-            let mut v = vec![head(t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言"))];
+            let mut v = vec![head(t!("Язык всех программ DebloatedXP", "The language of every DebloatedXP program", ja: "すべての DebloatedXP プログラムの言語", pt: "O idioma de todos os programas do DebloatedXP", zh: "所有 DebloatedXP 程序的语言"))];
             v.extend([En, Ru, Ja, Pt, Zh, Cs].into_iter().map(|l| {
                 radio(l.name(), l == lang!(), move || {
                     i18n::set_lang(l);
@@ -415,12 +443,11 @@ pub(crate) unsafe fn bar_settings() {
     let (hi, class) = (GetModuleHandleW(null()), wide(CLASS));
     let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hIcon: LoadIconW(hi, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
     RegisterClassW(&wc); // 0 the second time: the class is there already
-    // in the middle of the monitor the bar is on
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let a = mi.rcWork;
-    let (ww, wh) = (sc(840).min(a.right - a.left), sc(600).min(a.bottom - a.top));
+    let (ww, wh) = (sc(920).min(a.right - a.left), sc(650).min(a.bottom - a.top));
     (SEC.set(0), FOCUS.set(None), IN_SIDE.set(true), SCROLL.set(0), ARMED.set(false), HOVER.set(None));
     let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
     if h.is_null() {
@@ -436,10 +463,10 @@ pub(crate) unsafe fn bar_settings() {
 unsafe fn frame(h: HWND) {
     let p = pal();
     let set = |attr: u32, v: u32| windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, attr, &v as *const u32 as _, 4);
-    set(20, !style().light() as u32); // dark caption buttons, except on the light styles
-    set(35, mix(p.bg, p.text, 0.03)); // caption: one surface with the section list
+    set(20, !style().light() as u32);
+    set(35, mix(p.bg, p.text, 0.03));
     set(36, p.text);
-    set(34, mix(p.bg, p.text, 0.1));
+    set(34, mix(p.bg, p.text, 0.12));
     set(33, if style().square() { 1 } else { 2 });
 }
 
@@ -523,8 +550,21 @@ unsafe fn key(h: HWND, vk: u16) {
     InvalidateRect(h, null(), 0);
 }
 
+fn hit_in(hits: &[(RECT, Hit)], x: i32, y: i32) -> Option<Hit> {
+    hits.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|&(_, h)| h)
+}
+
 unsafe fn hit(x: i32, y: i32) -> Option<Hit> {
-    HITS.with_borrow(|v| v.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|&(_, h)| h))
+    HITS.with_borrow(|v| hit_in(v, x, y))
+}
+
+unsafe fn outline(dc: HDC, r: RECT, bg: u32, border: u32, rad: i32) {
+    if border != bg && r.right - r.left > 2 && r.bottom - r.top > 2 {
+        fill(dc, r, border, rad);
+        fill(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 }, bg, (rad - 2).max(0));
+    } else {
+        fill(dc, r, bg, rad);
+    }
 }
 
 unsafe fn paint(h: HWND) {
@@ -537,17 +577,19 @@ unsafe fn paint(h: HWND) {
     let old = SelectObject(dc, bmp);
     SetBkMode(dc, TRANSPARENT as i32);
     let p = pal();
-    let (card, side, line) = (card(), mix(p.bg, p.text, 0.03), mix(p.bg, p.text, 0.1));
+    let (card, side, line) = (card(), mix(p.bg, p.text, 0.03), mix(p.bg, p.text, 0.11));
+    let card_border = mix(card, p.line, 0.85);
     let hover_c = mix(card, p.text, 0.06);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let (f_body, f_title, f_small, f_head, f_glyph) = (font(&face, 14, 400), font(&face, 24, 600), font(&face, 12, 400), font(&face, 13, 600), font(&gface, 15, 400));
+    let (f_body, f_title, f_small, f_head, f_glyph) = (font(&face, 14, 400), font(&face, 24, 600), font(&face, 12, 400), font(&face, 12, 700), font(&gface, 15, 400));
+    let f_brand = font(&face, 15, 700);
     let of = SelectObject(dc, f_body);
     let hov = HOVER.get();
     let keys = KEYS.get();
     let ring = |r: RECT, rad: i32| {
         fill(dc, r, p.accent, rad);
-        fill(dc, RECT { left: r.left + sc(2), top: r.top + sc(2), right: r.right - sc(2), bottom: r.bottom - sc(2) }, card, rad - sc(4));
+        fill(dc, RECT { left: r.left + sc(2), top: r.top + sc(2), right: r.right - sc(2), bottom: r.bottom - sc(2) }, card, (rad - sc(4)).max(0));
     };
     let mut hits = Vec::new();
     fill(dc, cr, p.bg, 0);
@@ -555,41 +597,63 @@ unsafe fn paint(h: HWND) {
     fill(dc, RECT { right: sc(SIDE_W), ..cr }, side, 0);
     fill(dc, RECT { left: sc(SIDE_W), right: sc(SIDE_W) + 1, ..cr }, line, 0);
 
-    // the section list
+    // Sidebar brand header
+    let b_dot = RECT { left: sc(20), top: sc(20), right: sc(30), bottom: sc(30) };
+    fill(dc, b_dot, p.accent, sc(10));
+    SelectObject(dc, f_brand);
+    text(dc, "DebloatedXP", RECT { left: sc(38), top: sc(10), right: sc(SIDE_W - 14), bottom: sc(34) }, p.text, DT_LEFT);
+    SelectObject(dc, f_small);
+    text(dc, title(), RECT { left: sc(38), top: sc(30), right: sc(SIDE_W - 14), bottom: sc(48) }, p.dim, DT_LEFT);
+    fill(dc, RECT { left: sc(16), top: sc(BRAND_H), right: sc(SIDE_W - 16), bottom: sc(BRAND_H) + 1 }, line, 0);
+
+    // Section list
     let secs = sections();
     for (i, (glyph, name, _)) in secs.iter().enumerate() {
-        let r = RECT { left: sc(10), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(SIDE_W - 10), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
+        let r = RECT { left: sc(12), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(SIDE_W - 12), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 4) };
         let sel = i == SEC.get();
-        if sel || hov == Some(Hit::Side(i)) {
-            fill(dc, r, if sel { line } else { mix(side, p.text, 0.05) }, rr(16));
-        }
         if sel {
-            fill(dc, RECT { left: r.left, top: r.top + sc(10), right: r.left + sc(3), bottom: r.bottom - sc(10) }, p.accent, sc(3));
+            outline(dc, r, mix(side, p.accent, 0.13), mix(side, p.accent, 0.36), rr(14));
+            fill(dc, RECT { left: r.left + sc(2), top: r.top + sc(9), right: r.left + sc(5), bottom: r.bottom - sc(9) }, p.accent, sc(3));
+        } else if hov == Some(Hit::Side(i)) {
+            fill(dc, r, mix(side, p.text, 0.06), rr(14));
         }
         if sel && keys && IN_SIDE.get() {
-            fill(dc, RECT { top: r.bottom - sc(2), ..r }, p.accent, 0);
+            fill(dc, RECT { left: r.left + sc(8), top: r.bottom - sc(2), right: r.right - sc(8), ..r }, p.accent, 0);
         }
         SelectObject(dc, f_glyph);
-        text(dc, glyph, RECT { left: r.left + sc(12), right: r.left + sc(36), ..r }, if sel { p.accent } else { p.dim }, DT_CENTER);
+        text(dc, glyph, RECT { left: r.left + sc(12), right: r.left + sc(34), ..r }, if sel { p.accent } else { p.dim }, DT_CENTER);
         SelectObject(dc, f_body);
-        text(dc, name, RECT { left: r.left + sc(46), ..r }, if sel { p.text } else { mix(p.dim, p.text, 0.5) }, DT_LEFT);
+        text(dc, name, RECT { left: r.left + sc(42), right: r.right - sc(8), ..r }, if sel { p.text } else { mix(p.dim, p.text, 0.55) }, DT_LEFT);
         hits.push((r, Hit::Side(i)));
     }
 
-    // the chosen section
+    // Section header + subtle divider
     let (cl, crt) = (sc(SIDE_W + 28), cw - sc(28));
     let (_, name, sub) = secs[SEC.get().min(secs.len() - 1)];
     SelectObject(dc, f_title);
-    text(dc, name, RECT { left: cl, top: sc(14), right: crt, bottom: sc(48) }, p.text, DT_LEFT);
+    text(dc, name, RECT { left: cl, top: sc(16), right: crt - sc(130), bottom: sc(48) }, p.text, DT_LEFT);
+    if SEC.get() <= 1 && i18n::style::custom_colors().is_some() {
+        let badge_txt = t!("Свои цвета", "Custom palette", ja: "カスタム配色", pt: "Cores próprias", zh: "自定义配色");
+        SelectObject(dc, f_small);
+        let bw = text_size(dc, f_small, badge_txt).0 + sc(20);
+        let br = RECT { left: crt - bw, top: sc(22), right: crt, bottom: sc(46) };
+        outline(dc, br, mix(p.bg, p.accent, 0.14), mix(p.bg, p.accent, 0.45), rr(12));
+        text(dc, badge_txt, br, p.accent, DT_CENTER);
+    }
     SelectObject(dc, f_small);
-    text(dc, sub, RECT { left: cl, top: sc(46), right: crt, bottom: sc(66) }, p.dim, DT_LEFT);
+    text(dc, sub, RECT { left: cl, top: sc(49), right: crt, bottom: sc(70) }, p.dim, DT_LEFT);
+    fill(dc, RECT { left: cl, top: sc(TOP - 10), right: crt, bottom: sc(TOP - 9) }, line, 0);
+
     let rs = rows(SEC.get());
-    let scroll = SCROLL.get().min(max_scroll(rs.len(), (ch as f32 / SCALE.get()) as i32));
+    let view_h = (ch as f32 / SCALE.get()) as i32;
+    let ms = max_scroll(rs.len(), view_h);
+    let scroll = SCROLL.get().min(ms);
     SCROLL.set(scroll);
     let saved = SaveDC(dc);
-    IntersectClipRect(dc, sc(SIDE_W) + 1, sc(TOP - 8), cw, ch);
+    IntersectClipRect(dc, sc(SIDE_W) + 1, sc(TOP - 6), cw, ch);
     let y_of = |i: usize| sc(TOP + ROW * i as i32 - scroll);
-    // one card behind each run of rows between captions
+
+    // Elevated card behind each contiguous group of live rows
     let mut i = 0;
     while i < rs.len() {
         if !rs[i].live() {
@@ -600,8 +664,9 @@ unsafe fn paint(h: HWND) {
         while i < rs.len() && rs[i].live() {
             i += 1;
         }
-        fill(dc, RECT { left: cl, top: y_of(s), right: crt, bottom: y_of(i) }, card, rr(16));
+        outline(dc, RECT { left: cl, top: y_of(s), right: crt, bottom: y_of(i) }, card, card_border, rr(18));
     }
+
     for (i, r) in rs.iter().enumerate() {
         let rc = RECT { left: cl, top: y_of(i), right: crt, bottom: y_of(i + 1) };
         if rc.bottom < 0 || rc.top > ch {
@@ -609,27 +674,42 @@ unsafe fn paint(h: HWND) {
         }
         if let Kind::Head = r.kind {
             SelectObject(dc, f_head);
-            text(dc, &r.label, RECT { left: cl + sc(4), top: rc.bottom - sc(30), right: crt, bottom: rc.bottom - sc(6) }, p.dim, DT_LEFT);
+            text(dc, &r.label, RECT { left: cl + sc(4), top: rc.bottom - sc(28), right: crt, bottom: rc.bottom - sc(6) }, mix(p.dim, p.text, 0.35), DT_LEFT);
             continue;
         }
         if i > 0 && rs[i - 1].live() {
-            fill(dc, RECT { left: cl + sc(16), top: rc.top, right: crt - sc(16), bottom: rc.top + 1 }, line, 0);
+            fill(dc, RECT { left: cl + sc(16), top: rc.top, right: crt - sc(16), bottom: rc.top + 1 }, mix(card, p.line, 0.7), 0);
         }
         let focused = keys && !IN_SIDE.get() && FOCUS.get() == Some(i);
         let inner = RECT { left: rc.left + sc(4), top: rc.top + sc(3), right: rc.right - sc(4), bottom: rc.bottom - sc(3) };
         if focused {
             ring(inner, rr(12));
         }
-        if hov == Some(Hit::Row(i)) && !matches!(r.kind, Kind::Choice(..)) {
-            fill(dc, if focused { RECT { left: inner.left + sc(2), top: inner.top + sc(2), right: inner.right - sc(2), bottom: inner.bottom - sc(2) } } else { inner }, hover_c, rr(10));
+        let row_hov = hov == Some(Hit::Row(i)) || matches!(hov, Some(Hit::Chip(ci, _)) if ci == i);
+        if hov == Some(Hit::Row(i)) {
+            let hc = if matches!(r.kind, Kind::Choice(..)) { mix(card, p.text, 0.03) } else { hover_c };
+            fill(dc, if focused { RECT { left: inner.left + sc(2), top: inner.top + sc(2), right: inner.right - sc(2), bottom: inner.bottom - sc(2) } } else { inner }, hc, rr(12));
+        } else if row_hov {
+            fill(dc, inner, mix(card, p.text, 0.025), rr(12));
         }
+        // Push Hit::Row BEFORE Hit::Chip so reverse hit-testing matches specific chips first.
+        hits.push((rc, Hit::Row(i)));
+
         let (mut lx, mut rx) = (rc.left + sc(16), rc.right - sc(16));
         let cy = (rc.top + rc.bottom) / 2;
-        if let Some(c) = r.swatch {
-            let d = sc(9);
-            fill(dc, RECT { left: lx, top: cy - d, right: lx + 2 * d, bottom: cy + d }, line, 2 * d); // ring: the dot shows on any background
-            fill(dc, RECT { left: lx + 1, top: cy - d + 1, right: lx + 2 * d - 1, bottom: cy + d - 1 }, c, 2 * d);
-            lx += sc(30);
+        if let Some(tp) = r.preview {
+            let pw = sc(38);
+            let ph = sc(20);
+            let pr = RECT { left: lx, top: cy - ph / 2, right: lx + pw, bottom: cy + ph / 2 };
+            outline(dc, pr, tp.bg, tp.line, rr(10));
+            let dr = sc(5);
+            fill(dc, RECT { left: pr.left + sc(5), top: cy - dr, right: pr.left + sc(5) + 2 * dr, bottom: cy + dr }, tp.accent, sc(10));
+            fill(dc, RECT { left: pr.left + sc(19), top: cy - sc(2), right: pr.right - sc(6), bottom: cy + sc(2) }, tp.text, sc(4));
+            lx += pw + sc(12);
+        } else if let Some(c) = r.swatch {
+            let (sw, sh) = (sc(24), sc(18));
+            outline(dc, RECT { left: lx, top: cy - sh / 2, right: lx + sw, bottom: cy + sh / 2 }, c, line, rr(8));
+            lx += sw + sc(12);
         }
         let mut label_c = p.text;
         match &r.kind {
@@ -644,9 +724,13 @@ unsafe fn paint(h: HWND) {
                 rx -= sc(30);
             }
             Kind::Toggle(on) => {
-                let (w, th) = (sc(40), sc(22));
+                let (w, th) = (sc(42), sc(22));
                 let tr = RECT { left: rx - w, top: cy - th / 2, right: rx, bottom: cy - th / 2 + th };
-                fill(dc, tr, if *on { p.accent } else { mix(card, p.text, 0.2) }, th);
+                if *on {
+                    fill(dc, tr, p.accent, th);
+                } else {
+                    outline(dc, tr, mix(card, p.text, 0.14), mix(card, p.text, 0.28), th);
+                }
                 let k = th - sc(6);
                 let kx = if *on { tr.right - k - sc(3) } else { tr.left + sc(3) };
                 fill(dc, RECT { left: kx, top: tr.top + sc(3), right: kx + k, bottom: tr.top + sc(3) + k }, if *on { on_accent() } else { p.text }, k);
@@ -654,19 +738,27 @@ unsafe fn paint(h: HWND) {
             }
             Kind::Choice(opts, cur) => {
                 SelectObject(dc, f_small);
-                let ws: Vec<i32> = opts.iter().map(|o| (text_size(dc, f_small, o).0 + sc(22)).max(sc(48))).collect();
-                let mut x = rx - ws.iter().sum::<i32>() - sc(4) * (ws.len() as i32 - 1).max(0);
+                let pad_chip = if opts.len() >= 5 { sc(16) } else { sc(22) };
+                let min_chip = if opts.len() >= 5 { sc(44) } else { sc(50) };
+                let ws: Vec<i32> = opts.iter().map(|o| (text_size(dc, f_small, o).0 + pad_chip).max(min_chip)).collect();
+                let mut x = rx - ws.iter().sum::<i32>() - sc(5) * (ws.len() as i32 - 1).max(0);
                 let pill = sc(28);
                 for (k, o) in opts.iter().enumerate() {
                     let pr = RECT { left: x, top: cy - pill / 2, right: x + ws[k], bottom: cy - pill / 2 + pill };
                     let on = *cur == Some(k);
-                    let bg = if on { p.accent } else if hov == Some(Hit::Chip(i, k)) { mix(card, p.text, 0.12) } else { mix(card, p.text, 0.06) };
-                    fill(dc, pr, bg, rr(14));
-                    text(dc, o, pr, if on { on_accent() } else { p.text }, DT_CENTER);
+                    let (bg, bd, fg) = if on {
+                        (p.accent, p.accent, on_accent())
+                    } else if hov == Some(Hit::Chip(i, k)) {
+                        (mix(card, p.text, 0.13), mix(card, p.line, 0.95), p.text)
+                    } else {
+                        (mix(card, p.text, 0.05), mix(card, p.line, 0.8), mix(p.dim, p.text, 0.65))
+                    };
+                    outline(dc, pr, bg, bd, rr(14));
+                    text(dc, o, pr, fg, DT_CENTER);
                     hits.push((pr, Hit::Chip(i, k)));
-                    x += ws[k] + sc(4);
+                    x += ws[k] + sc(5);
                 }
-                rx -= ws.iter().sum::<i32>() + sc(4) * opts.len() as i32 + sc(12);
+                rx -= ws.iter().sum::<i32>() + sc(5) * opts.len() as i32 + sc(14);
             }
             Kind::Action => {
                 SelectObject(dc, f_glyph);
@@ -681,20 +773,31 @@ unsafe fn paint(h: HWND) {
         if !hint.is_empty() {
             SelectObject(dc, f_small);
             hint_w = text_size(dc, f_small, hint).0.min((rx - lx) / 2);
-            text(dc, hint, RECT { left: rx - hint_w, right: rx, ..rc }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm { i18n::style::BAD } else { p.dim }, DT_RIGHT);
+            text(dc, hint, RECT { left: rx - hint_w, right: rx, ..rc }, if hint == "BETA" { rgb(255, 59, 48) } else if r.confirm && ARMED.get() { i18n::style::BAD } else { p.dim }, DT_RIGHT);
             hint_w += sc(12);
         }
         SelectObject(dc, f_body);
         text(dc, &r.label, RECT { left: lx, right: rx - hint_w, ..rc }, label_c, DT_LEFT);
-        hits.push((rc, Hit::Row(i)));
     }
+
+    // Subtle vertical scrollbar indicator when content overflows
+    if ms > 0 {
+        let track_top = sc(TOP);
+        let track_bot = ch - sc(14);
+        let track_h = (track_bot - track_top).max(sc(40));
+        let total_h = sc(TOP + ROW * rs.len() as i32 + 24);
+        let thumb_h = (track_h * ch / total_h.max(1)).max(sc(28)).min(track_h);
+        let thumb_y = track_top + ((track_h - thumb_h) * scroll / ms.max(1));
+        fill(dc, RECT { left: cw - sc(9), top: thumb_y, right: cw - sc(5), bottom: thumb_y + thumb_h }, mix(p.dim, p.text, 0.25), sc(4));
+    }
+
     RestoreDC(dc, saved);
-    let top = sc(TOP - 8); // rows scrolled under the title take no clicks
+    let top = sc(TOP - 6); // rows scrolled under the title take no clicks
     hits.retain(|(r, h)| matches!(h, Hit::Side(_)) || r.bottom > top);
     HITS.set(hits);
     BitBlt(wdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
-    for f in [f_body, f_title, f_small, f_head, f_glyph] {
+    for f in [f_body, f_title, f_small, f_head, f_glyph, f_brand] {
         DeleteObject(f);
     }
     SelectObject(dc, old);
@@ -713,7 +816,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp as *mut MINMAXINFO);
-            mm.ptMinTrackSize = POINT { x: sc(620), y: sc(420) };
+            mm.ptMinTrackSize = POINT { x: sc(700), y: sc(480) };
         }
         WM_MOUSEMOVE => {
             let mut te = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -799,5 +902,16 @@ mod tests {
         for s in 0..sections().len() {
             assert!(unsafe { rows(s) }.iter().any(Row::live), "section {s} has nothing to change");
         }
+    }
+
+    #[test]
+    fn choice_chip_wins_over_its_row() {
+        let row_rc = RECT { left: 280, top: 100, right: 880, bottom: 148 };
+        let chip0 = RECT { left: 600, top: 110, right: 660, bottom: 138 };
+        let chip1 = RECT { left: 665, top: 110, right: 725, bottom: 138 };
+        let hits = vec![(row_rc, Hit::Row(1)), (chip0, Hit::Chip(1, 0)), (chip1, Hit::Chip(1, 1))];
+        assert_eq!(hit_in(&hits, 630, 124), Some(Hit::Chip(1, 0)));
+        assert_eq!(hit_in(&hits, 695, 124), Some(Hit::Chip(1, 1)));
+        assert_eq!(hit_in(&hits, 350, 124), Some(Hit::Row(1)));
     }
 }

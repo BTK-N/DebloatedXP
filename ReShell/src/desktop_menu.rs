@@ -5,19 +5,22 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
+    sync::atomic::{AtomicI32, AtomicIsize, AtomicU8, Ordering::Relaxed},
 };
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::ScreenToClient,
     System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
         Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory},
         LibraryLoader::GetModuleHandleW,
-        Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx},
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx},
         Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
-        Threading::{OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE},
+        Threading::{AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE},
     },
     UI::{
+        Controls::{LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_EDITLABELW, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_SETITEMSTATE},
+        Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, SetFocus, VK_CONTROL, VK_DELETE, VK_F10, VK_MENU, VK_RETURN, VK_SHIFT},
         Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHELLEXECUTEINFOW, ShellExecuteExW},
         WindowsAndMessaging::*,
     },
@@ -25,6 +28,7 @@ use windows_sys::Win32::{
 use winrust_common::t;
 
 const WM_SHOW_MENU: u32 = WM_APP + 1;
+const WM_SHOW_ICON_MENU: u32 = WM_APP + 2;
 const LVM_HITTEST: u32 = 0x1012;
 const LVM_GETEXTENDEDLISTVIEWSTYLE: u32 = 0x1037;
 const LVS_AUTOARRANGE_STYLE: u32 = 0x0100;
@@ -32,7 +36,8 @@ const LVS_EX_SNAPTOGRID_STYLE: u32 = 0x0008_0000;
 
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static OWNER: AtomicIsize = AtomicIsize::new(0);
-static SWALLOW_RBUTTON: AtomicBool = AtomicBool::new(false);
+static SWALLOW_MODE: AtomicU8 = AtomicU8::new(0); // 0 = none, 1 = empty desktop, 2 = desktop icon
+static SWALLOW_ITEM: AtomicI32 = AtomicI32::new(-1);
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -83,73 +88,150 @@ struct LvHitTestInfo {
     group: i32,
 }
 
-/// True if screen `pt` is inside Explorer's SysListView32 and NOT on an icon.
-unsafe fn hit_desktop_empty_listview(lv: HWND, pt: POINT) -> bool {
-    let mut client = pt;
-    ScreenToClient(lv, &mut client);
+unsafe fn with_lv_remote<R>(lv: HWND, bytes: usize, f: impl FnOnce(HANDLE, *mut std::ffi::c_void) -> R) -> Option<R> {
     let mut pid = 0u32;
     GetWindowThreadProcessId(lv, &mut pid);
     if pid == 0 {
-        return false;
+        return None;
     }
     let proc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, 0, pid);
     if proc.is_null() {
-        return false;
+        return None;
     }
-    let mem = VirtualAllocEx(proc, std::ptr::null(), size_of::<LvHitTestInfo>(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    let mut empty = false;
+    let mem = VirtualAllocEx(proc, std::ptr::null(), bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    let out = if mem.is_null() { None } else { Some(f(proc, mem)) };
     if !mem.is_null() {
+        VirtualFreeEx(proc, mem, 0, MEM_RELEASE);
+    }
+    CloseHandle(proc);
+    out
+}
+
+/// Returns the clicked SysListView32 item index, or `-1` when `pt` lands on empty desktop space.
+unsafe fn hit_desktop_listview(lv: HWND, pt: POINT) -> i32 {
+    let mut client = pt;
+    ScreenToClient(lv, &mut client);
+    with_lv_remote(lv, size_of::<LvHitTestInfo>(), |proc, mem| {
         let info = LvHitTestInfo { pt: client, flags: 0, item: -1, sub_item: 0, group: 0 };
         if WriteProcessMemory(proc, mem, &info as *const _ as *const _, size_of::<LvHitTestInfo>(), std::ptr::null_mut()) != 0 {
             let mut res = 0usize;
             if SendMessageTimeoutW(lv, LVM_HITTEST, 0, mem as LPARAM, SMTO_ABORTIFHUNG, 150, &mut res) != 0 {
                 let mut out: LvHitTestInfo = std::mem::zeroed();
                 if ReadProcessMemory(proc, mem, &mut out as *mut _ as *mut _, size_of::<LvHitTestInfo>(), std::ptr::null_mut()) != 0 {
-                    empty = out.item < 0;
+                    return out.item;
                 }
             }
         }
-        VirtualFreeEx(proc, mem, 0, MEM_RELEASE);
-    }
-    CloseHandle(proc);
-    empty
+        -1
+    })
+    .unwrap_or(-1)
+}
+
+unsafe fn select_lv_item(lv: HWND, item: i32) {
+    let mut st = 0usize;
+    let _ = SendMessageTimeoutW(lv, LVM_GETITEMSTATE, item as usize, LVIS_SELECTED as LPARAM, SMTO_ABORTIFHUNG, 150, &mut st);
+    let already_selected = (st as u32 & LVIS_SELECTED) != 0;
+    with_lv_remote(lv, size_of::<LVITEMW>(), |proc, mem| {
+        let write_state = |target: i32, state: u32, mask: u32| {
+            let lvi = LVITEMW { state, stateMask: mask, ..Default::default() };
+            if WriteProcessMemory(proc, mem, &lvi as *const _ as *const _, size_of::<LVITEMW>(), std::ptr::null_mut()) != 0 {
+                let mut res = 0usize;
+                let _ = SendMessageTimeoutW(lv, LVM_SETITEMSTATE, target as usize, mem as LPARAM, SMTO_ABORTIFHUNG, 150, &mut res);
+            }
+        };
+        if !already_selected {
+            write_state(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        }
+        write_state(item, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    });
+}
+
+unsafe fn lv_item_text(lv: HWND, item: i32) -> Option<String> {
+    const MAX_CHARS: usize = 260;
+    let lvi_sz = size_of::<LVITEMW>();
+    with_lv_remote(lv, lvi_sz + MAX_CHARS * 2, |proc, mem| {
+        let remote_buf = (mem as usize + lvi_sz) as *mut u16;
+        let lvi = LVITEMW { iSubItem: 0, cchTextMax: MAX_CHARS as i32, pszText: remote_buf, ..Default::default() };
+        if WriteProcessMemory(proc, mem, &lvi as *const _ as *const _, lvi_sz, std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut len = 0usize;
+        if SendMessageTimeoutW(lv, LVM_GETITEMTEXTW, item as usize, mem as LPARAM, SMTO_ABORTIFHUNG, 150, &mut len) == 0 {
+            return None;
+        }
+        let take = len.min(MAX_CHARS - 1);
+        let mut buf = vec![0u16; take + 1];
+        if ReadProcessMemory(proc, remote_buf as *const _, buf.as_mut_ptr().cast(), take * 2, std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(take);
+        Some(String::from_utf16_lossy(&buf[..n]))
+    })
+    .flatten()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesktopHit {
+    Outside,
+    Empty,
+    Icon(i32),
 }
 
 pub(crate) fn is_desktop_host_class(cls: &str, same_root_or_parent: bool) -> bool {
     same_root_or_parent && matches!(cls, "WorkerW" | "DxpWallpaperHost" | "QuietWallProductionHost")
 }
 
-unsafe fn is_empty_desktop(pt: POINT) -> bool {
-    let Some((host, dv, lv)) = desktop_hwnds() else { return false };
+unsafe fn desktop_hit(pt: POINT) -> DesktopHit {
+    let Some((host, dv, lv)) = desktop_hwnds() else { return DesktopHit::Outside };
     let target = WindowFromPoint(pt);
     if target.is_null() {
-        return false;
+        return DesktopHit::Outside;
     }
     if target == lv && IsWindowVisible(lv) != 0 {
-        return hit_desktop_empty_listview(lv, pt);
+        let item = hit_desktop_listview(lv, pt);
+        return if item >= 0 { DesktopHit::Icon(item) } else { DesktopHit::Empty };
     }
     if target == dv || target == host {
-        return true;
+        return DesktopHit::Empty;
     }
     let cls = class_name(target);
     let root = GetAncestor(target, GA_ROOT);
     let attached = GetParent(target) == host || root == host || cls == "WorkerW";
-    is_desktop_host_class(&cls, attached)
+    if is_desktop_host_class(&cls, attached) { DesktopHit::Empty } else { DesktopHit::Outside }
 }
 
 unsafe extern "system" fn mouse_hook(n: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if n >= 0 {
         let m = &*(lp as *const MSLLHOOKSTRUCT);
-        if wp == WM_RBUTTONDOWN as usize && unsafe { is_empty_desktop(m.pt) } {
-            SWALLOW_RBUTTON.store(true, Relaxed);
-            return 1;
-        }
-        if wp == WM_RBUTTONUP as usize && SWALLOW_RBUTTON.swap(false, Relaxed) {
-            let owner = OWNER.load(Relaxed) as HWND;
-            if !owner.is_null() {
-                PostMessageW(owner, WM_SHOW_MENU, 0, 0);
+        if wp == WM_RBUTTONDOWN as usize {
+            match unsafe { desktop_hit(m.pt) } {
+                DesktopHit::Empty => {
+                    SWALLOW_MODE.store(1, Relaxed);
+                    return 1;
+                }
+                DesktopHit::Icon(item) => {
+                    SWALLOW_ITEM.store(item, Relaxed);
+                    SWALLOW_MODE.store(2, Relaxed);
+                    return 1;
+                }
+                DesktopHit::Outside => {
+                    SWALLOW_MODE.store(0, Relaxed);
+                }
             }
-            return 1;
+        }
+        if wp == WM_RBUTTONUP as usize {
+            let mode = SWALLOW_MODE.swap(0, Relaxed);
+            if mode != 0 {
+                let owner = OWNER.load(Relaxed) as HWND;
+                if !owner.is_null() {
+                    if mode == 2 {
+                        PostMessageW(owner, WM_SHOW_ICON_MENU, SWALLOW_ITEM.load(Relaxed) as usize, 0);
+                    } else {
+                        PostMessageW(owner, WM_SHOW_MENU, 0, 0);
+                    }
+                }
+                return 1;
+            }
         }
     }
     CallNextHookEx(HOOK.load(Relaxed) as _, n, wp, lp)
@@ -219,17 +301,6 @@ fn new_entry(dir: &Path, base: &str, folder: bool) {
     if let Some(p) = (1..).map(|n| dir.join(if n == 1 { base.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists()) {
         let _ = if folder { fs::create_dir(&p) } else { fs::File::create(&p).map(drop) };
     }
-}
-
-fn properties(dir: &Path) {
-    let (f, v) = (w(&dir.to_string_lossy()), w("properties"));
-    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    sei.fMask = 0x0C; // SEE_MASK_INVOKEIDLIST
-    sei.lpVerb = v.as_ptr();
-    sei.lpFile = f.as_ptr();
-    sei.nShow = SW_SHOW;
-    unsafe { ShellExecuteExW(&mut sei) };
 }
 
 fn refresh_desktop(dv: HWND) {
@@ -372,7 +443,189 @@ unsafe fn show_menu(owner: HWND) {
                     .spawn();
             }
         }
-        5 => { std::thread::spawn(move || properties(&dir)); }
+        5 => { std::thread::spawn(move || unsafe { shell_verb(&dir, "properties") }); }
+        _ => {}
+    }
+}
+
+fn public_desktop_dir() -> PathBuf {
+    env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")).unwrap_or_else(|| PathBuf::from(r"C:\Users\Public\Desktop"))
+}
+
+fn resolve_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    for d in dirs {
+        for cand in [d.join(name), d.join(format!("{name}.lnk")), d.join(format!("{name}.url"))] {
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    // Hidden known file extensions: match unique stem case-insensitively across Desktop folders.
+    let mut stem_match = None;
+    for d in dirs {
+        let Ok(rd) = fs::read_dir(d) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(name)) {
+                if stem_match.is_some() {
+                    return None;
+                }
+                stem_match = Some(p);
+            }
+        }
+    }
+    stem_match
+}
+
+fn is_runnable(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "lnk" | "bat" | "cmd" | "msi" | "ps1"))
+}
+
+unsafe fn focus_lv(host: HWND, lv: HWND) {
+    let target = if !lv.is_null() { lv } else { host };
+    let root = GetAncestor(target, GA_ROOT);
+    let fg_wnd = if !root.is_null() { root } else { target };
+    let me = GetCurrentThreadId();
+    let tid = GetWindowThreadProcessId(fg_wnd, std::ptr::null_mut());
+    if tid != 0 && tid != me {
+        AttachThreadInput(me, tid, 1);
+    }
+    SetForegroundWindow(fg_wnd);
+    SetFocus(target);
+    if tid != 0 && tid != me {
+        AttachThreadInput(me, tid, 0);
+    }
+}
+
+unsafe fn send_chord(keys: &[u16]) {
+    let mut seq = Vec::with_capacity(keys.len() * 2);
+    for &vk in keys {
+        seq.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: 0, time: 0, dwExtraInfo: 0 } } });
+    }
+    for &vk in keys.iter().rev() {
+        seq.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 } } });
+    }
+    SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32);
+}
+
+unsafe fn copy_text(s: &str) {
+    if OpenClipboard(std::ptr::null_mut()) == 0 {
+        return;
+    }
+    let _ = EmptyClipboard();
+    let wide = w(s);
+    let bytes = wide.len() * 2;
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if !hmem.is_null() {
+        let dst = GlobalLock(hmem) as *mut u16;
+        if !dst.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(hmem);
+            SetClipboardData(13 /* CF_UNICODETEXT */, hmem);
+        }
+    }
+    CloseClipboard();
+}
+
+unsafe fn shell_verb(p: &Path, verb: &str) {
+    let (f, v) = (w(&p.to_string_lossy()), w(verb));
+    let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+    sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = 0x0C; // SEE_MASK_INVOKEIDLIST
+    sei.lpVerb = v.as_ptr();
+    sei.lpFile = f.as_ptr();
+    sei.nShow = SW_SHOW;
+    ShellExecuteExW(&mut sei);
+}
+
+unsafe fn show_icon_menu(owner: HWND, item: i32) {
+    let Some((host, _dv, lv)) = desktop_hwnds() else { return };
+    if lv.is_null() {
+        return;
+    }
+    select_lv_item(lv, item);
+    let name = lv_item_text(lv, item).unwrap_or_default();
+    let resolved = resolve_in_dirs(&name, &[desktop_dir(), public_desktop_dir()]);
+
+    let m = CreatePopupMenu();
+    menu::item(m, 101, "\u{E8E5}", t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"), false);
+    if resolved.as_deref().is_some_and(is_runnable) {
+        menu::item(m, 102, "\u{E7EF}", t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行"), false);
+    }
+    if resolved.is_some() && winrust_common::file_manager().is_some() {
+        menu::item(m, 103, "\u{E838}", t!("Показать в DebloatedXP Files", "Show in DebloatedXP Files", ja: "DebloatedXP Files で表示", pt: "Mostrar no DebloatedXP Files", zh: "在 DebloatedXP Files 中显示"), false);
+    }
+    menu::sep(m);
+    menu::item(m, 104, "\u{E8C6}", t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切"), false);
+    menu::item(m, 105, "\u{E8C8}", t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制"), false);
+    if resolved.is_some() {
+        menu::item(m, 106, "\u{E71B}", t!("Копировать как путь", "Copy as path", ja: "パスのコピー", pt: "Copiar como caminho", zh: "复制文件地址"), false);
+    }
+    menu::sep(m);
+    menu::item(m, 107, "\u{E8AC}", t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"), false);
+    menu::item(m, 108, "\u{E74D}", t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除"), false);
+    menu::sep(m);
+    menu::item(m, 109, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
+    menu::item(m, 110, "\u{E712}", t!("Другие параметры (Windows)", "More options (Windows)", ja: "その他のオプション (Windows)", pt: "Mais opções (Windows)", zh: "显示更多选项 (Windows)"), false);
+
+    SetForegroundWindow(owner);
+    let id = menu::track(owner, m);
+    PostMessageW(owner, WM_NULL, 0, 0);
+
+    match id {
+        101 => {
+            focus_lv(host, lv);
+            send_chord(&[VK_RETURN]);
+        }
+        102 => {
+            if let Some(p) = resolved {
+                std::thread::spawn(move || shell_verb(&p, "runas"));
+            }
+        }
+        103 => {
+            if let Some(p) = resolved {
+                winrust_common::reveal(&p.to_string_lossy());
+            }
+        }
+        104 => {
+            focus_lv(host, lv);
+            send_chord(&[VK_CONTROL, b'X' as u16]);
+        }
+        105 => {
+            focus_lv(host, lv);
+            send_chord(&[VK_CONTROL, b'C' as u16]);
+        }
+        106 => {
+            if let Some(p) = resolved {
+                copy_text(&format!("\"{}\"", p.display()));
+            }
+        }
+        107 => {
+            focus_lv(host, lv);
+            let mut res = 0usize;
+            let _ = SendMessageTimeoutW(lv, LVM_EDITLABELW, item as usize, 0, SMTO_ABORTIFHUNG, 150, &mut res);
+        }
+        108 => {
+            focus_lv(host, lv);
+            send_chord(&[VK_DELETE]);
+        }
+        109 => {
+            if let Some(p) = resolved {
+                std::thread::spawn(move || shell_verb(&p, "properties"));
+            } else {
+                focus_lv(host, lv);
+                send_chord(&[VK_MENU, VK_RETURN]);
+            }
+        }
+        110 => {
+            focus_lv(host, lv);
+            send_chord(&[VK_SHIFT, VK_F10]);
+        }
         _ => {}
     }
 }
@@ -383,6 +636,10 @@ unsafe extern "system" fn owner_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MEASUREITEM | WM_DRAWITEM if menu::message(h, msg, lp) => 1,
         WM_SHOW_MENU => {
             show_menu(h);
+            0
+        }
+        WM_SHOW_ICON_MENU => {
+            show_icon_menu(h, wp as i32);
             0
         }
         _ => DefWindowProcW(h, msg, wp, lp),
@@ -415,7 +672,8 @@ pub fn refresh_hook() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_desktop_host_class;
+    use super::{is_desktop_host_class, is_runnable, resolve_in_dirs};
+    use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]
     fn recognizes_desktop_host_windows() {
@@ -424,5 +682,26 @@ mod tests {
         assert!(is_desktop_host_class("WorkerW", true));
         assert!(!is_desktop_host_class("DxpWallpaperHost", false));
         assert!(!is_desktop_host_class("Chrome_WidgetWin_1", true));
+    }
+
+    #[test]
+    fn resolves_desktop_items_and_runnables() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("reshell-desk-test-{stamp}"));
+        fs::create_dir_all(&d).unwrap();
+        let lnk = d.join("My App.lnk");
+        let txt = d.join("readme.txt");
+        fs::write(&lnk, b"").unwrap();
+        fs::write(&txt, b"").unwrap();
+
+        let dirs = [d.clone()];
+        assert_eq!(resolve_in_dirs("My App", &dirs).as_deref(), Some(lnk.as_path()));
+        assert_eq!(resolve_in_dirs("readme", &dirs).as_deref(), Some(txt.as_path()));
+        assert_eq!(resolve_in_dirs("missing", &dirs), None);
+        assert!(is_runnable(Path::new("C:\\app.EXE")));
+        assert!(is_runnable(&lnk));
+        assert!(!is_runnable(&txt));
+
+        let _ = fs::remove_dir_all(&d);
     }
 }

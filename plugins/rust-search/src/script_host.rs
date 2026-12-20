@@ -106,7 +106,7 @@ impl Host for WinHost {
         unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(t).as_ptr(), null(), null(), SW_SHOWNORMAL) };
     }
     fn say(&self, title: &str, text: &str) {
-        unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) };
+        winrust_common::popup::alert(null_mut(), title, text, winrust_common::popup::Kind::Info);
     }
     fn copy(&self, t: &str) {
         unsafe { set_clip(t) }
